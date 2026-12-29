@@ -33,6 +33,7 @@ from backlot.routers.google import (
     _editor_creator,
     _editor_doc,
     _editor_new_file_id,
+    _editor_read_query,
     _editor_store,
     _editor_writable,
     _gmask_apply,
@@ -209,11 +210,11 @@ async def sheets_get(spreadsheet_id: str, request: Request):
     whole grid would hand a reader cells the real API never would, so the document it assembles
     would differ between the two backends. With the flag, ``ranges`` scopes the returned rows
     (measured: 5.7 MB -> 11 KB for ``A1:B2``)."""
-    # `alt` (`_sheets_alt`), the credential and the typed values (`_typed_query`), the mask
-    # (`_sheets_mask`), then the lookup.
+    # `alt`, the credential, the query names and typed values (`_editor_read_query`), the mask,
+    # then the lookup.
     _sheets_alt(request)
     caller = _require(request)
-    flags = _typed_query(request, _SHEETS_GET_FLAGS)
+    flags = _editor_read_query(request, _SHEETS_GET_FLAGS, "spreadsheetId", "ranges")
     tree, named = _sheets_mask(request, "sheets.Spreadsheet")
     row, sheets = _workbook(request, spreadsheet_id)
     mode = (flags["commentsViewMode"] or [_PJ_COMMENTS_VIEW.names[0]])[-1]
@@ -1099,13 +1100,11 @@ _SHEETS_VALUES_FLAGS = {
 }
 
 
-def _sheets_options(request: Request) -> tuple[str, str, str]:
-    """Validate the read enums and return ``(majorDimension, valueRenderOption,
-    dateTimeRenderOption)``. Real Sheets 400s
-    on an unknown value; accepting one silently would hand back ROWS-shaped data to a client that
-    asked for columns, and a silently unapplied option is worse than a refusal.
+def _sheets_options(enums: dict[str, list]) -> tuple[str, str, str]:
+    """The last accepted value of each read enum, or its default, in the order
+    ``(majorDimension, valueRenderOption, dateTimeRenderOption)``. Real Sheets 400s on an unknown
+    value, so the caller validates every value before applying these defaults.
     """
-    enums = _typed_query(request, _SHEETS_VALUES_FLAGS)
     major = (enums["majorDimension"] or ["ROWS"])[-1]
     render = (enums["valueRenderOption"] or ["FORMATTED_VALUE"])[-1]
     date_time = (enums["dateTimeRenderOption"] or ["SERIAL_NUMBER"])[-1]
@@ -1143,7 +1142,7 @@ async def sheets_values_batch_get(spreadsheet_id: str, request: Request):
     Sheets — unlike the rest of this module's behaviour, it is unverified."""
     _sheets_alt(request)
     _require(request)
-    major, render, date_time = _sheets_options(request)
+    major, render, date_time = _sheets_options(_typed_query(request, _SHEETS_VALUES_FLAGS))
     tree, _ = _sheets_mask(request, "sheets.BatchGetValuesResponse")
     _row, sheets = _workbook(request, spreadsheet_id)
     ranges = request.query_params.getlist("ranges")
@@ -1163,7 +1162,8 @@ async def sheets_values_get(spreadsheet_id: str, a1_range: str, request: Request
     """One range of a spreadsheet, ACL-enforced through the same lookup as ``spreadsheets.get``."""
     _sheets_alt(request)
     _require(request)
-    major, render, date_time = _sheets_options(request)
+    enums = _editor_read_query(request, _SHEETS_VALUES_FLAGS, "spreadsheetId", "range")
+    major, render, date_time = _sheets_options(enums)
     tree, _ = _sheets_mask(request, "sheets.ValueRange")
     _row, sheets = _workbook(request, spreadsheet_id)
     return _sheets_respond(

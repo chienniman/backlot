@@ -40,6 +40,7 @@ from backlot.routers.google import (
     _editor_creator,
     _editor_doc,
     _editor_new_file_id,
+    _editor_read_query,
     _editor_requests,
     _editor_store,
     _editor_writable,
@@ -51,7 +52,6 @@ from backlot.routers.google import (
     _query_bool,
     _query_enum,
     _require,
-    _typed_query,
     router,
 )
 
@@ -207,7 +207,7 @@ async def docs_get(document_id: str, request: Request):
     its name, its number included. No Doc here holds a suggestion, so a preview serves the same
     content."""
     caller = _require(request)
-    flags = _typed_query(
+    flags = _editor_read_query(
         request,
         {
             "suggestionsViewMode": lambda raw: _query_enum(
@@ -218,6 +218,7 @@ async def docs_get(document_id: str, request: Request):
                 raw, "comments_view_mode", _DOCS_COMMENTS_VIEW
             ),
         },
+        "documentId",
     )
     tree, named = _gmask_select(gerr.first_repeat(request.query_params, "fields"), "docs.Document")
     row = _editor_doc(request, document_id, expect="document")

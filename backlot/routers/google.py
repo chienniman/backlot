@@ -7651,6 +7651,8 @@ def _gmask_trim_rows(block: dict) -> None:
 @router.get("/slides/v1/presentations/{presentation_id}")
 async def slides_get(presentation_id: str, request: Request):
     """The presentation as slides: one ``TEXT_BOX`` slide per blank-line-separated block of text."""
+    _require(request)
+    _editor_read_query(request, {}, "presentationId", "commentsViewMode")
     row = _editor_doc(request, presentation_id, expect="presentation")
     chunks = [c for c in (row["content"] or "").split("\n\n") if c.strip()] or [
         row["content"] or ""
@@ -8091,6 +8093,34 @@ def _query_name_refusal(name: str, options: set[str], message: protojson.Message
     return f"'{last}' is a message type. Parameters can only be bound to primitive types."
 
 
+def _unknown_query_names(
+    request: Request, names: set[str], message: protojson.Message
+) -> list[tuple[str | None, str]]:
+    snake = (re.sub("[A-Z]", lambda c: "_" + c[0].lower(), name) for name in names)
+    options = {*names, *snake}
+    unknown: list[tuple[str | None, str]] = []
+    for name in request.query_params:
+        if not name:
+            raise gerr.invalid_argument(
+                "Invalid query parameters. Empty query parameter names are not allowed."
+            )
+        why = _query_name_refusal(name, options, message)
+        if why is not None:
+            text = f'Invalid JSON payload received. Unknown name "{name}": '
+            unknown.append((None, f"{text}Cannot bind query parameter. {why}"))
+    return unknown
+
+
+def _editor_read_query(request: Request, readers: dict, *names: str) -> dict[str, list]:
+    """Measured 2026-11-28 on Sheets spreadsheets.get and values.get, Docs documents.get and
+    Slides presentations.get: `nosuch=1` is a 400 even on a missing presentation. Drive files.get
+    and files.list accept it. A GET has only scalar options and no body fields to bind."""
+    unknown = _unknown_query_names(request, {*readers, *names}, protojson.Message("", ()))
+    if unknown:
+        raise gerr.invalid_field_values(unknown)
+    return _typed_query(request, readers)
+
+
 async def _query_and_body(
     request: Request,
     readers: dict,
@@ -8114,20 +8144,11 @@ async def _query_and_body(
     lists several in no order the query shows, and here they come in the query's. An empty name is
     refused alone. ``path_fields`` are the fields the path binds, and None leaves the names
     unchecked."""
-    unknown = []
-    if path_fields is not None:
-        snake = (re.sub("[A-Z]", lambda c: "_" + c[0].lower(), name) for name in readers)
-        options = {*readers, *snake, *path_fields}
-        for name in request.query_params:
-            if not name:
-                raise gerr.invalid_argument(
-                    "Invalid query parameters. Empty query parameter names are not allowed."
-                )
-            why = _query_name_refusal(name, options, message)
-            if why is not None:
-                text = f'Invalid JSON payload received. Unknown name "{name}": '
-                unknown.append((None, f"{text}Cannot bind query parameter. {why}"))
-
+    unknown = (
+        _unknown_query_names(request, {*readers, *path_fields}, message)
+        if path_fields is not None
+        else []
+    )
     raw = await request.body()
     parsed = {}
     refused = []

@@ -10394,7 +10394,19 @@ def test_sheets_get_grid_data_honours_ranges(base, admin_h):
 
 def test_slides_get_returns_slides(base, admin_h):
     fid, _ = _drive_by_mime(base, admin_h, "application/vnd.google-apps.presentation")
-    pr = httpx.get(f"{base}/slides/v1/presentations/{fid}", headers=admin_h).json()
+    url = f"{base}/slides/v1/presentations/{fid}"
+    rows = [
+        ("", 200),
+        ("nosuch=1", 400),
+        ("nosuch=", 400),
+        ("Fields=presentationId", 400),
+        ("pageSize=1", 400),
+        ("fields=presentationId", 200),
+        ("_=1", 200),
+    ]
+    replies = [httpx.get(url, headers=admin_h, params=query) for query, _ in rows]
+    assert [r.status_code for r in replies] == [status for _, status in rows]
+    pr = replies[0].json()
     assert pr["presentationId"] == fid and len(pr["slides"]) >= 1
     text = "".join(
         t["textRun"]["content"]
@@ -19071,7 +19083,8 @@ _ENTERED = {"valueInputOption": "USER_ENTERED"}
 
 
 def test_editor_requests_refuse_unknown_query_names_before_other_fields(wc, wh, wbook):
-    """Sheets and Docs as measured for `_query_and_body`. An unreadable body drops out entirely."""
+    """Sheets, Docs and Slides as measured for `_editor_read_query` and `_query_and_body`."""
+    from tests._helpers import served_id
 
     def unknown(name, why=None):
         why = why or f"Field '{name}' could not be found in request message."
@@ -19082,12 +19095,17 @@ def test_editor_requests_refuse_unknown_query_names_before_other_fields(wc, wh, 
         why = f"'{last}' is a message type. Parameters can only be bound to primitive types."
         return unknown(name, why)
 
+    doc = f"/docs/v1/documents/{served_id('google_drive', 'wr-text')}"
     read = wbook + "/values:batchGetByDataFilter"
     bogus = unknown("bogus")
     extra = 'Invalid JSON payload received. Unknown name "zzz": Cannot find field.'
     nested = extra.replace('"zzz"', "\"zzz\" at 'data'")
     bad_bool = "Invalid value at 'include_grid_data' (TYPE_BOOL), \"nope\""
     rows = [
+        ("GET", wbook, "nosuch=1", None, [unknown("nosuch")]),
+        ("GET", wbook + "/values/A1", "nosuch=1", None, [unknown("nosuch")]),
+        ("GET", doc, "nosuch=1", None, [unknown("nosuch")]),
+        ("GET", "/slides/v1/presentations/missing", "nosuch=1", None, [unknown("nosuch")]),
         ("POST", read, "zork=2&bogus=1", b"{}", [unknown("zork"), bogus]),
         ("POST", read, "bogus=1", b"{", [bogus]),
         ("POST", read, "quotaUser=q&fields=*&_=1&uploadType=media", b"{}", [unknown("uploadType")]),
