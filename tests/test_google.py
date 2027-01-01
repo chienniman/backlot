@@ -748,6 +748,8 @@ def test_gmail_drafts_list_and_get(draft_settings):
         assert {url: read(url).json() for url in urls} == urls
 
         errors = {
+            "drafts?alt=media": _GMAIL_MEDIA,
+            f"drafts/{ids[0]}?alt=media": _GMAIL_MEDIA,
             "drafts?maxResults=0": _GMAIL_RANGE,
             "drafts?maxResults=2147483648": _GMAIL_RANGE,
             "drafts?pageToken=zzz&maxResults=0": _GMAIL_TOKEN,
@@ -1359,6 +1361,13 @@ _GMAIL_TOKEN = {
     "errors": [{"message": "Invalid pageToken", "domain": "global", "reason": "invalidArgument"}],
     "status": "INVALID_ARGUMENT",
 }
+_MEDIA_MESSAGE = 'Unsupported alt type "media" for non byte stream request.'
+_GMAIL_MEDIA = {
+    "code": 400,
+    "message": _MEDIA_MESSAGE,
+    "errors": [{"message": _MEDIA_MESSAGE, "domain": "global", "reason": "badRequest"}],
+    "status": "INVALID_ARGUMENT",
+}
 _GMAIL_RANGE = {
     "code": 400,
     "message": "Invalid maxResults",
@@ -1447,10 +1456,10 @@ def test_gmail_attachment_size_matches_part_metadata(client, admin_h, ro_conn):
     parts = [p for p in m["payload"]["parts"] if p.get("body", {}).get("attachmentId")]
     assert parts, "message should expose at least one attachment part"
     for p in parts:
-        got = client.get(
-            f"/gmail/v1/users/me/messages/{hexid}/attachments/{p['body']['attachmentId']}",
-            headers=admin_h,
-        ).json()
+        url = f"/gmail/v1/users/me/messages/{hexid}/attachments/{p['body']['attachmentId']}"
+        got = client.get(url, headers=admin_h).json()
+        refused = client.get(url, headers=admin_h, params={"alt": "media"})
+        assert (refused.status_code, refused.json()) == (400, {"error": _GMAIL_MEDIA})
         assert got["size"] == p["body"]["size"]  # the two agree
         assert (
             len(base64.urlsafe_b64decode(got["data"])) == p["body"]["size"]
@@ -6688,6 +6697,7 @@ def test_drive_gmail_docs_and_slides_refuse_the_alt_real_refuses(base, admin_h, 
     unknown = "Invalid value \"{}\" for query parameter 'alt'".format
     drive, gmail = "/drive/v3/files", "/gmail/v1/users/me"
     docs, slides = f"/docs/v1/documents/{doc}", f"/slides/v1/presentations/{deck}"
+    message = httpx.get(f"{base}{gmail}/messages", headers=admin_h).json()["messages"][0]
     other = "/gmail/v1/users/someone@elsewhere.com/profile"
     rows = [
         (drive, {"alt": "zzz"}, admin_h, 400, unknown("zzz"), True),
@@ -6702,6 +6712,14 @@ def test_drive_gmail_docs_and_slides_refuse_the_alt_real_refuses(base, admin_h, 
         (drive, {"alt": "media"}, admin_h, 400, media, True),
         (drive, {"alt": "media", "fields": " "}, admin_h, 400, media, True),
         (f"{gmail}/profile", {"alt": "media"}, admin_h, 400, media, True),
+        ("/drive/v3/about", {"fields": "kind", "alt": "media"}, admin_h, 400, media, True),
+        ("/drive/v3/drives", {"alt": "media"}, admin_h, 400, media, True),
+        (f"{drive}/{doc}/permissions", {"alt": "media"}, admin_h, 400, media, True),
+        (f"{gmail}/messages/{message['id']}", {"alt": "media"}, admin_h, 400, media, True),
+        (f"{gmail}/messages/zzz", {"alt": "media"}, admin_h, 400, "Invalid id value", True),
+        (f"{gmail}/threads", {"alt": "media"}, admin_h, 400, media, True),
+        (f"{gmail}/threads/{message['threadId']}", {"alt": "media"}, admin_h, 400, media, True),
+        (f"{gmail}/labels/INBOX", {"alt": "media"}, admin_h, 400, media, True),
         (f"{gmail}/messages", {"alt": "MEDIA"}, admin_h, 400, media, True),
         (f"{gmail}/labels", {"alt": "media"}, admin_h, 400, media, True),
         (docs, {"alt": "media"}, admin_h, 400, media, False),
@@ -13769,6 +13787,8 @@ _GONE = "Requested entity was not found."
 # message, `errors[0].reason` and `error.status`, as `gmail_history_list` records them.
 # fmt: off
 _HISTORY_ROWS = [
+    ("startHistoryId=1&alt=media", (400, _MEDIA_MESSAGE, "badRequest", "INVALID_ARGUMENT")),
+    ("startHistoryId=0&alt=media", (404, _GONE, "notFound", "NOT_FOUND")),
     ("startHistoryId=1", {"historyId": "1"}),
     ("startHistoryId=2", {"historyId": "1"}),
     ("startHistoryId=01", {"historyId": "1"}),
