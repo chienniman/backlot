@@ -30,6 +30,7 @@ import unicodedata
 import uuid
 from collections import deque
 from collections.abc import Callable
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -2186,6 +2187,43 @@ def _sort_field(spec) -> tuple[str, bool] | None:
     return None
 
 
+# HubSpot contacts search (api.hubapi.com, 2026-09-30) found one contact by hs_object_id,
+# all five by createdate GT 2000-01-01T00:00:00Z and lastmodifieddate HAS_PROPERTY, and
+# returned them newest first for a descending createdate sort.
+_CONTACT_DATES = {"createdate", "lastmodifieddate"}
+_CONTACT_SYSTEM = _CONTACT_DATES | {"hs_object_id"}
+
+
+def _search_value(row, props, name):
+    if name not in _CONTACT_SYSTEM or _canonical(row["object_type"]) != "contacts":
+        return props.get(name)
+    if name == "hs_object_id":
+        return row["id"]
+    if name == "lastmodifieddate" and row["updated_ts"] is not None:
+        return _crm_time(row["updated_ts"])
+    return _crm_time(row["created_ts"])
+
+
+def _normalize_contact_dates(body):
+    # Compare ISO bounds at the same precision as createdAt and updatedAt: within a
+    # second, a bare Z sorts after every fractional second. Convert once per request.
+    for group in body.get("filterGroups") or []:
+        for f in group.get("filters") or []:
+            if f.get("propertyName") not in _CONTACT_DATES:
+                continue
+            if _operator(f) not in {"LT", "LTE", "GT", "GTE", "BETWEEN", "EQ", "NEQ"}:
+                continue
+            for key in ("value", "highValue"):
+                value = f.get(key)
+                if isinstance(value, str) and "T" in value:
+                    try:
+                        stamp = datetime.fromisoformat(value)
+                        if stamp.tzinfo is not None:
+                            f[key] = _crm_time(stamp.timestamp())
+                    except (ValueError, OverflowError, OSError):
+                        pass
+
+
 def _sorted(rows, field: tuple[str, bool] | None):
     """Order the full match set by one :func:`_sort_field`. HubSpot's contacts search ordered text
     by its lower-case form (2026-11-10), and a contact without the property as the lowest value,
@@ -2196,7 +2234,7 @@ def _sorted(rows, field: tuple[str, bool] | None):
     name, descending = field
     # Decorate once: the properties JSON is parsed per row here, and re-parsing it inside the sort
     # key would double that over the whole match set (15k+ rows at the scale measured).
-    decorated = [(_props(r).get(name), r) for r in rows]
+    decorated = [(_search_value(r, _props(r), name), r) for r in rows]
     vals = [v for v, _ in decorated]
     numeric = any(v is not None for v in vals) and all(
         _num(v) is not None for v in vals if v is not None
@@ -2239,7 +2277,7 @@ def _join_balanced(frags: list[str], op: str) -> str:
     return frags[0]
 
 
-def _sql_prefilter(body: dict):
+def _sql_prefilter(body: dict, *, contacts: bool = False):
     """A SQL condition every match must satisfy, or None.
 
     Only a single filter group qualifies: within one group the filters are AND-ed, so each one is
@@ -2254,6 +2292,8 @@ def _sql_prefilter(body: dict):
         if not isinstance(f, dict) or not f.get("propertyName"):
             return None
         name, op = f["propertyName"], _operator(f)
+        if contacts and name in _CONTACT_SYSTEM:
+            continue  # These values need not occur in the stored properties JSON.
         if not name.isascii() or not name.replace("_", "").isalnum():
             return None  # keep the JSON path a literal we can trust
         path = f"$.{name}"
@@ -2359,7 +2399,10 @@ def _matches(row, body: dict) -> bool:
         return True
     props = _props(row)
     return any(
-        all(_match_one(props.get(f.get("propertyName")), f) for f in (g.get("filters") or []))
+        all(
+            _match_one(_search_value(row, props, f.get("propertyName")), f)
+            for f in (g.get("filters") or [])
+        )
         for g in groups
     )
 
@@ -2902,7 +2945,10 @@ async def search_objects(object_type: str, request: Request):
     cols = "id, object_type, properties, archived, created_ts, updated_ts, owner_display" + (
         ", title, content" if (body.get("query") or "").strip() else ""
     )
-    pre = _sql_prefilter(body)
+    contacts = _canonical(object_type) == "contacts"
+    if contacts:
+        _normalize_contact_dates(body)
+    pre = _sql_prefilter(body, contacts=contacts)
     hits: list = []
     cursor = None
     while True:

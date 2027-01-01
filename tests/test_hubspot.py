@@ -2867,7 +2867,7 @@ def test_hubspot_search_prefilter_cannot_change_results(client, admin_h, monkeyp
         return j["total"], [r["id"] for r in j["results"]]
 
     with_pushdown = [run(b) for b in bodies]
-    monkeypatch.setattr(hs, "_sql_prefilter", lambda body: None)
+    monkeypatch.setattr(hs, "_sql_prefilter", lambda body, *, contacts=False: None)
     without = [run(b) for b in bodies]
     assert with_pushdown == without
 
@@ -3008,6 +3008,23 @@ def test_hubspot_search_with_no_sort_answers_oldest_createdate_first(tmp_path):
         assert ids != sorted(ids)
         # A sort still decides the order.
         assert emails({"sorts": [{"propertyName": "email"}]}) == sorted(oldest_first)
+
+        # The same five contacts have no system properties in the corpus.
+        cases = [
+            ("hs_object_id", "EQ", str(ids[1]), oldest_first[1:2]),
+            ("createdate", "GT", "2000-01-01T00:00:00Z", oldest_first),
+            ("createdate", "GT", "2026-09-30T09:42:39Z", oldest_first),
+            ("createdate", "GT", "2026-09-30T09:42:39.215Z", oldest_first[1:]),
+            ("lastmodifieddate", "HAS_PROPERTY", None, oldest_first),
+        ]
+        answers = []
+        for name, operator, value, _ in cases:
+            condition = {"propertyName": name, "operator": operator}
+            if value is not None:
+                condition["value"] = value
+            answers.append(emails({"filterGroups": [{"filters": [condition]}]}))
+        descending = {"sorts": [{"propertyName": "createdate", "direction": "DESCENDING"}]}
+        assert (answers, crawl(descending)) == ([case[-1] for case in cases], oldest_first[::-1])
 
 
 def test_hubspot_a_record_serves_its_created_and_updated_to_the_millisecond(tmp_path):
